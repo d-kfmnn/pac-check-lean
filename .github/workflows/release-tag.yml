@@ -1,0 +1,20 @@
+# Tags and releases the commit that changes lean-toolchain, with the Lean
+# version as the tag (for example `v4.31.0`), so that projects can pin the
+# release that matches their Lean and Mathlib.
+name: Release tag
+
+on:
+  push:
+    branches: [main]
+    paths: [lean-toolchain]
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: leanprover-community/lean-release-tag@v1
+        with:
+          do-release: true
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

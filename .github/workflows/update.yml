@@ -1,0 +1,19 @@
+# Once a week, opens a pull request that moves to the latest Lean and Mathlib
+# if they still build.
+name: Update Lean and Mathlib
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: leanprover-community/lean-update@main

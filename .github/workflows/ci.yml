@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Installs Lean, fetches Mathlib's prebuilt .olean files, builds the
+      # library and paccheck (`lake build`), and runs the tests (`lake test`).
+      - uses: leanprover/lean-action@v1
+
+      - name: PacCheck.lean imports every module
+        run: scripts/update-lib.sh && git diff --exit-code PacCheck.lean
+
+      - name: paccheck on the proofs in tests/data
+        run: scripts/test-cli.sh
