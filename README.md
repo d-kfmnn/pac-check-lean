@@ -13,6 +13,10 @@ specification. Usually the proof is checked by
 trusted. PacCheck checks the same proofs, and Lean's kernel has checked that
 it is sound: if it accepts, the target vanishes wherever the axioms do.
 
+PAC's variables are Boolean. PacCheck also checks proofs about ordinary
+polynomials, whose variables are not Boolean and may carry exponents, as
+pacheck 1 did with `-e`.
+
 There are two ways to use it:
 
 - **`paccheck`**, a drop-in for pacheck: the same files, arguments and exit
@@ -40,6 +44,24 @@ idempotent values (`idem_beta`).
 PAC proofs about circuits work modulo `2^n`, and give the modulus as an axiom,
 the constant `2^n`. Take `S = ZMod (2^n)`, where that axiom vanishes.
 
+If the variables are not Boolean ([`-e`](#exponents--e)), the valuation can be
+any valuation:
+
+```lean
+theorem PacCheck.verdict_sound_ring {S : Type} [CommRing S] {σ : Nat → S}
+    (pc : Cert) (hb : pc.boolean = false)
+    (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
+    (hv : verdict pc = .checked) :
+    evalPoly σ pc.target = 0
+```
+
+With `S` the integer polynomials modulo the ideal that the axioms generate,
+this says that the target is in that ideal.
+
+The two cases differ in one place only. With Boolean variables, multiplying
+monomials and normalising them dedupe variables (`x * x = x`); otherwise they
+keep every factor. `Cert.boolean` says which case a certificate is in.
+
 The soundness theorems depend on Lean's three standard axioms only (`propext`,
 `Classical.choice` and `Quot.sound`). `lake test` checks this in
 [`tests/PacCheckTests/Axioms.lean`](tests/PacCheckTests/Axioms.lean). What
@@ -54,24 +76,54 @@ must be trusted:
 
 ### pacheck's format
 
-pacheck 2.0's format: three files, with one rule or polynomial per `;`.
+pacheck 2.0's format, with pacheck 1's rules: three files, with one rule or
+polynomial per `;`.
 
 | file | contents |
 |---|---|
 | input | the axioms, each `<index> <polynomial>;` |
-| proof | the rules, each `<index> % <index> *(<cofactor>) + <index> + ..., <conclusion>;` (a linear combination; `*(<cofactor>)` may be left out) or `<index> d;` (deletes that polynomial) |
+| proof | the rules (below) |
 | target | `<polynomial>;` |
 
-A polynomial is a sum of monomials such as `-2*a0*b1`, joined by `+` and `-`.
-A variable is a letter followed by letters, digits and `_`. The checker
-accepts when pacheck does: every rule checks, and some linear combination
-concludes the target. As in pacheck:
+| rule | meaning |
+|---|---|
+| `<index> % <index> *(<cofactor>) + <index> + ..., <conclusion>;` | a linear combination; `*(<cofactor>)` may be left out |
+| `<index> + <index>, <index>, <conclusion>;` | the sum of two polynomials (pacheck 1) |
+| `<index> * <index>, <cofactor>, <conclusion>;` | a polynomial times a cofactor (pacheck 1) |
+| `<index> d;` | deletes that polynomial |
+
+A proof may mix the rules of both versions. A polynomial is a sum of monomials
+such as `-2*a0*b1`, joined by `+` and `-`. A variable is a letter followed by
+letters, digits and `_`. The checker accepts when pacheck does: every rule
+checks, and some rule concludes the target. As in pacheck:
 
 - an index must not be in use when a rule introduces it;
 - a rule may cite only polynomials that exist and were not deleted.
 
 **Not supported:** extension rules (`<index> = <variable>, <polynomial>;`).
 They are reported as an error.
+
+#### Exponents (`-e`)
+
+With `-e` (`exponents := true` in the library), the variables are ordinary
+indeterminates rather than Boolean, as with pacheck 1's `-e`: `x*x` is not
+`x`, and a variable may carry an exponent, as in `3*x^2*y`. `x^0` is 1. Without
+`-e`, an exponent is a parse error.
+
+A monomial is stored with one entry per factor, so `x^13` takes 13. To keep a
+large exponent from exhausting memory, exponents may give a monomial a degree
+of at most 10,000 (`maxDegree`); a larger one is a parse error.
+
+How paccheck differs from pacheck 1:
+
+- If every rule checks but the target is not inferred, the exit code is 2, as
+  in pacheck 2. pacheck 1 exits with 0.
+- The target must be the conclusion of a rule. pacheck 1 also accepts a target
+  that is an axiom, with a warning.
+- A cofactor may contain a variable that occurs nowhere before it. pacheck 1
+  rejects that.
+- pacheck 1's options other than `-e` are not supported, and neither are
+  proofs without indices (its `-i`).
 
 ### The numeric format
 
@@ -181,6 +233,19 @@ s TARGET CHECKED
 The exit code is 0 if every rule checks and the target is inferred (or no
 target is given). It is 1 if a rule is incorrect, a file does not parse or
 cannot be read, and 2 if every rule checks but the target is not inferred.
+
+For variables that are not Boolean, add [`-e`](#exponents--e) (or
+`--use-exponents`):
+
+```bash
+.lake/build/bin/paccheck -e tests/data/exponents.input tests/data/exponents.proof tests/data/exponents.target
+```
+```
+c variables are not Boolean (-e)
+c read 2 polynomials, 5 rules, 2 variables (0.00 s)
+c checked (0.00 s)
+s TARGET CHECKED
+```
 paccheck does not import Mathlib. It is a 5 MB binary and builds in seconds,
 though Lake still fetches Mathlib as a dependency of the package.
 
@@ -242,6 +307,12 @@ theorem and_mul_left (x y z : Bool) (hz : z = (x && y)) : (β z : ℤ) * β x = 
   linear_combination h
 ```
 
+For variables that are not Boolean, pass `(exponents := true)` to
+`checkPacheck`, `pacheckCert` and `pacheckNames`, and use
+`checkPacheck_sound_ring`, which holds for every valuation. In
+[`tests/PacCheckTests/Pacheck.lean`](tests/PacCheckTests/Pacheck.lean), the
+proof `x^7 * x^6 = x^13` gives `x ^ 7 = 0 → x ^ 13 = 0` in any commutative ring.
+
 In the numeric format, `checkCert` and `checkCert_sound` play the same roles.
 `checkCertK` uses only definitions that Lean's kernel unfolds, so a proof can
 be checked with `decide`, without trusting the compiler. That is practical
@@ -257,11 +328,11 @@ the circuit, is up to the user of the library.
 |---|---|
 | [`PacCheck/Poly.lean`](PacCheck/Poly.lean) | polynomials and their arithmetic: multiplication, merging, normalisation |
 | [`PacCheck/Checker.lean`](PacCheck/Checker.lean) | the checker: replaying the steps, `checkParsed` and `verdict` |
-| [`PacCheck/Eval.lean`](PacCheck/Eval.lean) | values of polynomials: `evalPoly`, `Idem`, `β` |
-| [`PacCheck/Sound.lean`](PacCheck/Sound.lean) | soundness: `checkParsed_sound`, `verdict_sound` |
+| [`PacCheck/Eval.lean`](PacCheck/Eval.lean) | values of polynomials: `evalPoly`, `Idem`, `Admissible`, `β` |
+| [`PacCheck/Sound.lean`](PacCheck/Sound.lean) | soundness: `checkParsed_sound`, `verdict_sound`, `verdict_sound_ring` |
 | [`PacCheck/Numeric.lean`](PacCheck/Numeric.lean) | the numeric format: `checkCert`, `checkCertK` and their soundness |
 | [`PacCheck/Pacheck.lean`](PacCheck/Pacheck.lean) | pacheck's format: `parsePacheck`, `checkPacheck` |
-| [`PacCheck/PacheckSound.lean`](PacCheck/PacheckSound.lean) | `checkPacheck_sound` |
+| [`PacCheck/PacheckSound.lean`](PacCheck/PacheckSound.lean) | `checkPacheck_sound`, `checkPacheck_sound_ring` |
 | [`Main.lean`](Main.lean) | `paccheck` |
 | [`tests/`](tests/) | `lake test`, and proofs for `scripts/test-cli.sh` |
 
@@ -279,10 +350,12 @@ PacCheck needs Lean and Mathlib v4.31.0.
 ## Origin
 
 PacCheck is the PAC checker of the Lean development that checks AMulet2's and
-TalisMan2's certificates for multipliers. Its definitions are taken from there
-unchanged.
+TalisMan2's certificates for multipliers. Its definitions are taken from there,
+with one change: the arithmetic and the checker take a flag that says whether
+the variables are Boolean, for pacheck 1's `-e`.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The proof in `tests/data/pacheck2-example.*` is
-pacheck 2.0's example, also MIT.
+MIT, see [LICENSE](LICENSE). The proofs in `tests/data/pacheck2-example.*` and
+`tests/data/pacheck1-example.*` are examples of pacheck 2.0 and of
+[pacheck](https://github.com/d-kfmnn/pacheck) 1 (`examples/ex3.*`), also MIT.

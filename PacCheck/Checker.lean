@@ -15,6 +15,9 @@ There are two acceptance conditions:
     text format (`Pacheck.lean`).
 
 Neither accepts a target that is only an axiom.  `Sound.lean` proves both sound.
+
+A certificate says whether its variables are Boolean (`Cert.boolean`), and the
+arithmetic of every step follows it (`Poly.lean`).
 -/
 import PacCheck.Poly
 
@@ -62,25 +65,27 @@ def mergeAll (ps : List Poly) : Poly := mergeAllFuel ps.length ps
 
 /-- The product of each summand's cofactor with the polynomial it cites, or
     `none` if one cites an index that was never established. -/
-def products (env : Array (Option Poly)) :
+def products (boolean : Bool) (env : Array (Option Poly)) :
     List (Nat × Poly) → Option (List Poly)
   | [] => some []
   | s :: rest =>
-    match env.getD s.1 none, products env rest with
-    | some q, some ps => some (polyMul s.2 q :: ps)
+    match env.getD s.1 none, products boolean env rest with
+    | some q, some ps => some (polyMul boolean s.2 q :: ps)
     | _, _ => none
 
-def evalCombo (env : Array (Option Poly)) (ss : List (Nat × Poly)) : Option Poly :=
-  (products env ss).map mergeAll
+def evalCombo (boolean : Bool) (env : Array (Option Poly)) (ss : List (Nat × Poly)) :
+    Option Poly :=
+  (products boolean env ss).map mergeAll
 
-def checkSteps (env : Array (Option Poly)) : List Step → Option (Array (Option Poly))
+def checkSteps (boolean : Bool) (env : Array (Option Poly)) :
+    List Step → Option (Array (Option Poly))
   | [] => some env
   | s :: rest =>
-    match evalCombo env s.summands with
+    match evalCombo boolean env s.summands with
     | none => none
     | some v =>
-      if stepEq v s.concl && s.idx < env.size
-      then checkSteps (env.set! s.idx (some s.concl)) rest
+      if stepEq boolean v s.concl && s.idx < env.size
+      then checkSteps boolean (env.set! s.idx (some s.concl)) rest
       else none
 
 /-- A certificate, parsed. -/
@@ -88,6 +93,9 @@ structure Cert where
   axioms : List (Nat × Poly)
   steps  : List Step
   target : Poly
+  /-- Whether the variables are Boolean (`x * x = x`), as in PAC, or ordinary
+      indeterminates, as with pacheck 1's `-e`. -/
+  boolean : Bool := true
 
 /-- The environment the steps of `pc` start from: a slot for every index the
     proof uses, and the axioms installed. -/
@@ -110,8 +118,8 @@ def checkParsed (pc : Cert) : Bool :=
   match pc.steps.getLast? with
   | none => false
   | some last =>
-    if !polyEq last.concl pc.target then false else
-    match checkSteps (initEnv pc) pc.steps with
+    if !polyEq pc.boolean last.concl pc.target then false else
+    match checkSteps pc.boolean (initEnv pc) pc.steps with
     | none => false
     | some _ => true
 
@@ -120,14 +128,15 @@ def checkParsed (pc : Cert) : Bool :=
 /-- `checkSteps`, which also reports whether a step concludes `t`.  `t` must be
     normalised: the combination `v` a step computes is, so the comparison is
     a list equality, which fails at the first difference. -/
-def checkStepsFind (t : Poly) : Array (Option Poly) → Bool → List Step → Option Bool
+def checkStepsFind (boolean : Bool) (t : Poly) :
+    Array (Option Poly) → Bool → List Step → Option Bool
   | _, found, [] => some found
   | env, found, s :: rest =>
-    match evalCombo env s.summands with
+    match evalCombo boolean env s.summands with
     | none => none
     | some v =>
-      if stepEq v s.concl && s.idx < env.size
-      then checkStepsFind t (env.set! s.idx (some s.concl)) (found || v == t) rest
+      if stepEq boolean v s.concl && s.idx < env.size
+      then checkStepsFind boolean t (env.set! s.idx (some s.concl)) (found || v == t) rest
       else none
 
 /-- What the checker concluded about a proof. -/
@@ -143,7 +152,7 @@ inductive Verdict where
 /-- pacheck's acceptance condition: every step checks, and **some** step
     concludes the target.  The proof may go on after it. -/
 def verdict (pc : Cert) : Verdict :=
-  match checkStepsFind (normalize pc.target) (initEnv pc) false pc.steps with
+  match checkStepsFind pc.boolean (normalize pc.boolean pc.target) (initEnv pc) false pc.steps with
   | none => .incorrect
   | some false => .notInferred
   | some true => .checked

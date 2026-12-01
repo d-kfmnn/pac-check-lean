@@ -1,17 +1,24 @@
 /-
 Soundness of the checker: if it accepts a proof, and every axiom vanishes at a
-valuation with idempotent values, then the target vanishes there too.
+valuation, then the target vanishes there too.  With Boolean variables the
+valuation's values must be idempotent; with ordinary indeterminates it can be
+any valuation (`Admissible`).
 
 The argument is the informal one: each checked step's conclusion is a linear
 combination -- with polynomial cofactors -- of polynomials that vanish, so it
 vanishes too, and the target is the conclusion of a step.
 
-The Booleanness of the variables enters at exactly one point: `sortMono`
-dedupes, so `normalize` preserves values only for valuations satisfying `Idem`,
-i.e. `σ v * σ v = σ v`.  For `σ v = β (f v)` that is `idem_beta`.
+The Booleanness of the variables enters at exactly one point: with Boolean
+variables, `insertSorted` and `monMergeFuel` dedupe, so `normalize` and
+`polyMul` preserve values only for valuations satisfying `Idem`, i.e.
+`σ v * σ v = σ v`.  For `σ v = β (f v)` that is `idem_beta`.  Every lemma below
+takes the mode `b` and `Admissible b σ`, which is `Idem σ` if `b = true` and
+nothing otherwise.
 
-`checkParsed_sound` and `verdict_sound` are the two results; `Numeric.lean` and
-`Pacheck.lean` restate them for the two certificate formats.
+`checkParsed_sound` and `verdict_sound` are the two results, for idempotent
+valuations, and `verdict_sound_ring` the second for any valuation, when the
+variables are not Boolean.  `Numeric.lean` and `Pacheck.lean` restate them for
+the two certificate formats.
 -/
 import PacCheck.Checker
 import PacCheck.Eval
@@ -20,12 +27,12 @@ import Mathlib.Tactic.Ring
 
 namespace PacCheck
 
-variable {S : Type} [CommRing S] {σ : Nat → S}
+variable {S : Type} [CommRing S] {σ : Nat → S} {b : Bool}
 
 /-! ### Normalisation preserves value -/
 
-theorem evalMono_insertSorted (h : Idem σ) (x : Nat) (m : Mono) :
-    evalMono σ (insertSorted x m) = σ x * evalMono σ m := by
+theorem evalMono_insertSorted (h : Admissible b σ) (x : Nat) (m : Mono) :
+    evalMono σ (insertSorted b x m) = σ x * evalMono σ m := by
   induction m with
   | nil => simp [insertSorted]
   | cons y ys ih =>
@@ -34,24 +41,26 @@ theorem evalMono_insertSorted (h : Idem σ) (x : Nat) (m : Mono) :
     · by_cases hxy' : x == y
       · have : x = y := by simpa using hxy'
         subst this
-        simp [insertSorted, ← mul_assoc, h x]
+        cases b
+        · simp [insertSorted]
+        · simp [insertSorted, ← mul_assoc, h rfl x]
       · simp only [insertSorted, if_neg hxy, if_neg hxy', evalMono_cons, ih]
         ring
 
-theorem evalMono_foldr_insertSorted (h : Idem σ) (m : Mono) :
-    evalMono σ (m.foldr insertSorted []) = evalMono σ m := by
+theorem evalMono_foldr_insertSorted (h : Admissible b σ) (m : Mono) :
+    evalMono σ (m.foldr (insertSorted b) []) = evalMono σ m := by
   induction m with
   | nil => rfl
   | cons x xs ih =>
-    show evalMono σ (insertSorted x (List.foldr insertSorted [] xs)) = _
+    show evalMono σ (insertSorted b x (List.foldr (insertSorted b) [] xs)) = _
     rw [evalMono_insertSorted h]
     exact congrArg _ ih
 
 theorem evalMono_reverse (m : Mono) : evalMono σ m.reverse = evalMono σ m := by
   simp [evalMono, List.map_reverse, List.prod_reverse]
 
-theorem evalMono_sortMono (h : Idem σ) (m : Mono) :
-    evalMono σ (sortMono m) = evalMono σ m := by
+theorem evalMono_sortMono (h : Admissible b σ) (m : Mono) :
+    evalMono σ (sortMono b m) = evalMono σ m := by
   unfold sortMono
   split
   · rfl
@@ -59,12 +68,12 @@ theorem evalMono_sortMono (h : Idem σ) (m : Mono) :
     · exact evalMono_reverse m
     · exact evalMono_foldr_insertSorted h m
 
-/-- A variable kept once where both monomials have it: `x * x = x`. -/
-theorem evalMono_monMergeFuel (h : Idem σ) :
-    ∀ (f : Nat) (a b : Mono),
-      evalMono σ (monMergeFuel f a b) = evalMono σ a * evalMono σ b
-  | 0, a, b => by simp [monMergeFuel, evalMono_append]
-  | _+1, [], b => by simp [monMergeFuel]
+/-- A Boolean variable kept once where both monomials have it: `x * x = x`. -/
+theorem evalMono_monMergeFuel (h : Admissible b σ) :
+    ∀ (f : Nat) (m n : Mono),
+      evalMono σ (monMergeFuel b f m n) = evalMono σ m * evalMono σ n
+  | 0, m, n => by simp [monMergeFuel, evalMono_append]
+  | _+1, [], n => by simp [monMergeFuel]
   | _+1, x :: xs, [] => by simp [monMergeFuel]
   | f+1, x :: xs, y :: ys => by
     have ih := evalMono_monMergeFuel h f
@@ -74,12 +83,15 @@ theorem evalMono_monMergeFuel (h : Idem σ) :
       · simp only [monMergeFuel, if_neg hxy, if_pos hyx, evalMono_cons, ih]; ring
       · have hxy' : x = y := by omega
         subst hxy'
-        simp only [monMergeFuel, if_neg hxy, evalMono_cons, ih]
-        linear_combination (-(evalMono σ xs * evalMono σ ys)) * h x
+        cases b
+        · simp only [monMergeFuel, if_neg hxy, Bool.false_eq_true, if_false, evalMono_cons, ih]
+          ring
+        · simp only [monMergeFuel, if_neg hxy, if_true, evalMono_cons, ih]
+          linear_combination (-(evalMono σ xs * evalMono σ ys)) * h rfl x
 
-theorem evalMono_monMul (h : Idem σ) (a b : Mono) :
-    evalMono σ (monMul a b) = evalMono σ a * evalMono σ b :=
-  evalMono_monMergeFuel h _ a b
+theorem evalMono_monMul (h : Admissible b σ) (m n : Mono) :
+    evalMono σ (monMul b m n) = evalMono σ m * evalMono σ n :=
+  evalMono_monMergeFuel h _ m n
 
 theorem evalPoly_append (a b : Poly) :
     evalPoly σ (a ++ b) = evalPoly σ a + evalPoly σ b := by
@@ -120,8 +132,8 @@ theorem evalPoly_combineAdjacent (p : Poly) :
     obtain ⟨c, m⟩ := t
     rw [combineAdjacent, evalPoly_combineGo, evalPoly_nil, zero_add, evalPoly_cons']
 
-theorem evalPoly_map_sortMono (h : Idem σ) (p : Poly) :
-    evalPoly σ (p.map (fun t => (t.1, sortMono t.2))) = evalPoly σ p := by
+theorem evalPoly_map_sortMono (h : Admissible b σ) (p : Poly) :
+    evalPoly σ (p.map (fun t => (t.1, sortMono b t.2))) = evalPoly σ p := by
   induction p with
   | nil => rfl
   | cons t ts ih => simp [evalMono_sortMono h, ih]
@@ -135,8 +147,8 @@ theorem msort_perm {α : Type} (le : α → α → Bool) (l : List α) : (msort 
   rw [show msort le l = l.mergeSort le from congrFun (congrFun (congrFun msort_eq_msortImpl α) le) l]
   exact List.mergeSort_perm l le
 
-theorem evalPoly_normalize (h : Idem σ) (p : Poly) :
-    evalPoly σ (normalize p) = evalPoly σ p := by
+theorem evalPoly_normalize (h : Admissible b σ) (p : Poly) :
+    evalPoly σ (normalize b p) = evalPoly σ p := by
   rw [normalize, evalPoly_combineAdjacent,
       evalPoly_perm (msort_perm _ _), evalPoly_map_sortMono h]
 
@@ -204,23 +216,23 @@ theorem evalPoly_mergeAdd (a b : Poly) :
     evalPoly σ (mergeAdd a b) = evalPoly σ a + evalPoly σ b := by
   rw [mergeAdd, evalPoly_mergeAddFuel, evalPoly_nil, zero_add]
 
-theorem evalPoly_map_scale (h : Idem σ) (c : Int) (m : Mono) (b : Poly) :
-    evalPoly σ (b.map (fun u => (c * u.1, monMul m u.2)))
-      = (c : S) * evalMono σ m * evalPoly σ b := by
-  induction b with
+theorem evalPoly_map_scale (h : Admissible b σ) (c : Int) (m : Mono) (q : Poly) :
+    evalPoly σ (q.map (fun u => (c * u.1, monMul b m u.2)))
+      = (c : S) * evalMono σ m * evalPoly σ q := by
+  induction q with
   | nil => simp
   | cons u us ihb =>
     obtain ⟨d, n⟩ := u
     simp only [List.map_cons, evalPoly_cons', ihb, evalMono_monMul h]
     push_cast; ring
 
-theorem evalPoly_sortTerms (h : Idem σ) (p : Poly) :
-    evalPoly σ (sortTerms p) = evalPoly σ p := evalPoly_map_sortMono h p
+theorem evalPoly_sortTerms (h : Admissible b σ) (p : Poly) :
+    evalPoly σ (sortTerms b p) = evalPoly σ p := evalPoly_map_sortMono h p
 
-theorem evalPoly_products (h : Idem σ) (a b : Poly) :
-    evalPoly σ (a.foldr (fun t acc => b.map (fun u => (t.1 * u.1, monMul t.2 u.2)) ++ acc) [])
-      = evalPoly σ a * evalPoly σ b := by
-  induction a with
+theorem evalPoly_products (h : Admissible b σ) (p q : Poly) :
+    evalPoly σ (p.foldr (fun t acc => q.map (fun u => (t.1 * u.1, monMul b t.2 u.2)) ++ acc) [])
+      = evalPoly σ p * evalPoly σ q := by
+  induction p with
   | nil => simp
   | cons t ts ih =>
     obtain ⟨c, m⟩ := t
@@ -228,19 +240,19 @@ theorem evalPoly_products (h : Idem σ) (a b : Poly) :
                evalPoly_map_scale h]
     ring
 
-theorem evalPoly_polyMul (h : Idem σ) (a b : Poly) :
-    evalPoly σ (polyMul a b) = evalPoly σ a * evalPoly σ b := by
+theorem evalPoly_polyMul (h : Admissible b σ) (p q : Poly) :
+    evalPoly σ (polyMul b p q) = evalPoly σ p * evalPoly σ q := by
   rw [polyMul, evalPoly_normalize h, evalPoly_products h, evalPoly_sortTerms h,
     evalPoly_sortTerms h]
 
-theorem polyEq_sound (h : Idem σ) {a b : Poly} (hab : polyEq a b = true) :
-    evalPoly σ a = evalPoly σ b := by
-  have : normalize a = normalize b := by simpa [polyEq] using hab
-  rw [← evalPoly_normalize h a, ← evalPoly_normalize h b, this]
+theorem polyEq_sound (h : Admissible b σ) {p q : Poly} (hpq : polyEq b p q = true) :
+    evalPoly σ p = evalPoly σ q := by
+  have : normalize b p = normalize b q := by simpa [polyEq] using hpq
+  rw [← evalPoly_normalize h p, ← evalPoly_normalize h q, this]
 
-theorem stepEq_sound (h : Idem σ) {v c : Poly} (hvc : stepEq v c = true) :
+theorem stepEq_sound (h : Admissible b σ) {v c : Poly} (hvc : stepEq b v c = true) :
     evalPoly σ v = evalPoly σ c := by
-  have : v = normalize c := by simpa [stepEq] using hvc
+  have : v = normalize b c := by simpa [stepEq] using hvc
   rw [this, evalPoly_normalize h c]
 
 /-! ### Soundness of the step replay
@@ -253,9 +265,9 @@ the conclusion of the last step. -/
 def EnvVanishes (σ : Nat → S) (env : Array (Option Poly)) : Prop :=
   ∀ i q, env.getD i none = some q → evalPoly σ q = 0
 
-theorem products_sound (h : Idem σ) {env : Array (Option Poly)}
+theorem products_sound (h : Admissible b σ) {env : Array (Option Poly)}
     (hv : EnvVanishes σ env) :
-    ∀ (ss : List (Nat × Poly)) (ps : List Poly), products env ss = some ps →
+    ∀ (ss : List (Nat × Poly)) (ps : List Poly), products b env ss = some ps →
       ∀ p ∈ ps, evalPoly σ p = 0 := by
   intro ss
   induction ss with
@@ -264,7 +276,7 @@ theorem products_sound (h : Idem σ) {env : Array (Option Poly)}
     intro ps hps
     rcases hq : env.getD s.1 none with _ | q
     · rw [products, hq] at hps; simp at hps
-    · rcases hr : products env rest with _ | qs
+    · rcases hr : products b env rest with _ | qs
       · rw [products, hq, hr] at hps; simp at hps
       · rw [products, hq, hr] at hps
         simp only [Option.some.injEq] at hps
@@ -304,12 +316,12 @@ theorem mergeAllFuel_vanish :
       from rfl]
     exact mergeAllFuel_vanish f _ (mergePairs_vanish _ hps)
 
-theorem evalCombo_sound (h : Idem σ) {env : Array (Option Poly)}
+theorem evalCombo_sound (h : Admissible b σ) {env : Array (Option Poly)}
     (hv : EnvVanishes σ env) :
-    ∀ (ss : List (Nat × Poly)) (v : Poly), evalCombo env ss = some v →
+    ∀ (ss : List (Nat × Poly)) (v : Poly), evalCombo b env ss = some v →
       evalPoly σ v = 0 := by
   intro ss v hveq
-  rcases hps : products env ss with _ | ps
+  rcases hps : products b env ss with _ | ps
   · simp [evalCombo, hps] at hveq
   · simp only [evalCombo, hps, Option.map_some, Option.some.injEq] at hveq
     subst hveq
@@ -329,9 +341,9 @@ theorem envVanishes_set {env : Array (Option Poly)} (hv : EnvVanishes σ env)
     · simpa [Array.getD, hlt, hij, Ne.symm hij] using hj
     · simp [Array.getD, hlt] at hj
 
-theorem checkSteps_sound (h : Idem σ) :
+theorem checkSteps_sound (h : Admissible b σ) :
     ∀ (steps : List Step) {env env' : Array (Option Poly)},
-      EnvVanishes σ env → checkSteps env steps = some env' → EnvVanishes σ env' := by
+      EnvVanishes σ env → checkSteps b env steps = some env' → EnvVanishes σ env' := by
   intro steps
   induction steps with
   | nil =>
@@ -374,9 +386,9 @@ theorem envVanishes_install {env : Array (Option Poly)} (hv : EnvVanishes σ env
         · rw [if_neg hlt]; exact hv
       exact ih hstep (fun j q hq => hax j q (by simp [hq]))
 
-theorem checkSteps_concl (h : Idem σ) :
+theorem checkSteps_concl (h : Admissible b σ) :
     ∀ (steps : List Step) {env env' : Array (Option Poly)},
-      EnvVanishes σ env → checkSteps env steps = some env' →
+      EnvVanishes σ env → checkSteps b env steps = some env' →
         ∀ s ∈ steps, evalPoly σ s.concl = 0 := by
   intro steps
   induction steps with
@@ -403,8 +415,9 @@ theorem envVanishes_initEnv (pc : Cert)
     EnvVanishes σ (initEnv pc) :=
   envVanishes_install (envVanishes_empty _) _ hax
 
-/-- **Soundness**, for a parsed certificate. -/
-theorem checkParsed_sound (h : Idem σ) (pc : Cert)
+/-- **Soundness**, for a parsed certificate and a valuation admissible for its
+    variables. -/
+theorem checkParsed_sound_admissible (pc : Cert) (h : Admissible pc.boolean σ)
     (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
     (hchk : checkParsed pc = true) :
     evalPoly σ pc.target = 0 := by
@@ -418,18 +431,25 @@ theorem checkParsed_sound (h : Idem σ) (pc : Cert)
       split at hchk
       · simp at hchk
       · rename_i env' hcs
-        have hpe : polyEq last.concl pc.target = true := by simpa using hne
+        have hpe : polyEq pc.boolean last.concl pc.target = true := by simpa using hne
         rw [← polyEq_sound h hpe]
         exact checkSteps_concl h _
           (envVanishes_initEnv pc hax) hcs last
           (List.mem_of_getLast? hlast)
 
+/-- **Soundness**, for a parsed certificate and an idempotent valuation. -/
+theorem checkParsed_sound (h : Idem σ) (pc : Cert)
+    (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
+    (hchk : checkParsed pc = true) :
+    evalPoly σ pc.target = 0 :=
+  checkParsed_sound_admissible pc (admissible_of_idem h) hax hchk
+
 /-! ### The target as the conclusion of some step -/
 
-theorem checkStepsFind_sound (h : Idem σ) (t : Poly) :
+theorem checkStepsFind_sound (h : Admissible b σ) (t : Poly) :
     ∀ (steps : List Step) {env : Array (Option Poly)} {found : Bool},
       EnvVanishes σ env → (found = true → evalPoly σ t = 0) →
-        checkStepsFind t env found steps = some true → evalPoly σ t = 0 := by
+        checkStepsFind b t env found steps = some true → evalPoly σ t = 0 := by
   intro steps
   induction steps with
   | nil =>
@@ -455,8 +475,9 @@ theorem checkStepsFind_sound (h : Idem σ) (t : Poly) :
           · rw [← beq_iff_eq.mp hvt]; exact hval
         · simp at hc
 
-/-- **Soundness** of pacheck's acceptance condition. -/
-theorem verdict_sound (h : Idem σ) (pc : Cert)
+/-- **Soundness** of pacheck's acceptance condition, for a valuation
+    admissible for the certificate's variables. -/
+theorem verdict_sound_admissible (pc : Cert) (h : Admissible pc.boolean σ)
     (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
     (hv : verdict pc = .checked) :
     evalPoly σ pc.target = 0 := by
@@ -468,5 +489,23 @@ theorem verdict_sound (h : Idem σ) (pc : Cert)
   · rename_i hc
     exact checkStepsFind_sound h _ pc.steps (envVanishes_initEnv pc hax)
       (fun hf => by cases hf) hc
+
+/-- **Soundness** of pacheck's acceptance condition, for an idempotent
+    valuation.  This holds whether or not the variables are Boolean. -/
+theorem verdict_sound (h : Idem σ) (pc : Cert)
+    (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
+    (hv : verdict pc = .checked) :
+    evalPoly σ pc.target = 0 :=
+  verdict_sound_admissible pc (admissible_of_idem h) hax hv
+
+/-- **Soundness** of pacheck's acceptance condition when the variables are
+    ordinary indeterminates (pacheck 1's `-e`): for every valuation in every
+    commutative ring.  Take `S` to be `ℤ[x₀, x₁, ...]` modulo the ideal the
+    axioms generate, and `σ v = xᵥ`, to see that the target is in that ideal. -/
+theorem verdict_sound_ring (pc : Cert) (hb : pc.boolean = false)
+    (hax : ∀ i p, (i, p) ∈ pc.axioms → evalPoly σ p = 0)
+    (hv : verdict pc = .checked) :
+    evalPoly σ pc.target = 0 :=
+  verdict_sound_admissible pc (hb ▸ admissible_false σ) hax hv
 
 end PacCheck

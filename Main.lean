@@ -7,10 +7,15 @@ import PacCheck.Pacheck
 open PacCheck
 
 def usage : String :=
-  "usage: paccheck <input> <proof> [<target>]
+  "usage: paccheck [-e] <input> <proof> [<target>]
 
 Checks a PAC proof in pacheck's format.  The rules are checked by PacCheck's
 checker, whose soundness is proved in Lean (PacCheck.verdict_sound).
+
+options:
+  -e | --use-exponents  variables are ordinary indeterminates, not Boolean
+                        (x*x is not x), and may carry exponents (x^3), as in
+                        pacheck 1 (PacCheck.verdict_sound_ring)
 
 exit codes:
   0  every rule checks, and the target is inferred (if a target is given)
@@ -20,14 +25,16 @@ exit codes:
 /-- Replays the steps like `checkSteps` and returns the first that fails, and
     why.  It only says *which* step is wrong, after `verdict` found that one is;
     the verdict itself is the verified checker's. -/
-def firstFailure (env : Array (Option Poly)) : List Step → Option (Step × String)
+def firstFailure (boolean : Bool) (env : Array (Option Poly)) :
+    List Step → Option (Step × String)
   | [] => none
   | s :: rest =>
-    match evalCombo env s.summands with
+    match evalCombo boolean env s.summands with
     | none => some (s, "cites a polynomial that was never established")
     | some v =>
       if s.idx ≥ env.size then some (s, "index out of range")
-      else if stepEq v s.concl then firstFailure (env.set! s.idx (some s.concl)) rest
+      else if stepEq boolean v s.concl then
+        firstFailure boolean (env.set! s.idx (some s.concl)) rest
       else some (s, "the linear combination does not equal the conclusion")
 
 /-- `verdict` as an action, so that it runs between the two clock readings
@@ -38,24 +45,26 @@ def seconds (ms : Nat) : String :=
   let cs := (ms + 5) / 10
   s!"{cs / 100}.{if cs % 100 < 10 then "0" else ""}{cs % 100} s"
 
-def checkFiles (inp prf : String) (tgt : Option String) : IO UInt32 := do
+def checkFiles (exponents : Bool) (inp prf : String) (tgt : Option String) : IO UInt32 := do
   let t0 ← IO.monoMsNow
   let input ← IO.FS.readFile inp
   let proof ← IO.FS.readFile prf
   let target ← tgt.mapM IO.FS.readFile
-  match parsePacheckWith (inp, prf, tgt.getD "") input proof target with
+  match parsePacheckWith (inp, prf, tgt.getD "") input proof target exponents with
   | .error e =>
     IO.eprintln s!"paccheck: parse error in {e}"
     return 1
   | .ok pf =>
     let t1 ← IO.monoMsNow
+    if exponents then
+      IO.println "c variables are not Boolean (-e)"
     IO.println s!"c read {pf.cert.axioms.length} polynomials, {pf.cert.steps.length} rules, {pf.names.size} variables ({seconds (t1 - t0)})"
     let v ← runVerdict pf.cert
     let t2 ← IO.monoMsNow
     IO.println s!"c checked ({seconds (t2 - t1)})"
     match v, tgt with
     | .incorrect, _ =>
-      if let some (s, why) := firstFailure (initEnv pf.cert) pf.cert.steps then
+      if let some (s, why) := firstFailure pf.cert.boolean (initEnv pf.cert) pf.cert.steps then
         IO.println s!"c rule {s.idx}: {why}"
       IO.println "s INCORRECT"
       return 1
@@ -69,15 +78,22 @@ def checkFiles (inp prf : String) (tgt : Option String) : IO UInt32 := do
       IO.println "s TARGET CHECKED"
       return 0
 
-def run (inp prf : String) (tgt : Option String) : IO UInt32 := do
-  try checkFiles inp prf tgt
+def run (exponents : Bool) (inp prf : String) (tgt : Option String) : IO UInt32 := do
+  try checkFiles exponents inp prf tgt
   catch e =>
     IO.eprintln s!"paccheck: {e}"
     return (1 : UInt32)
 
 def main (args : List String) : IO UInt32 := do
-  match args with
-  | ["-h"] | ["--help"] => IO.println usage; return 0
-  | [inp, prf] => run inp prf none
-  | [inp, prf, tgt] => run inp prf (some tgt)
+  if args.any (fun a => a == "-h" || a == "--help") then
+    IO.println usage
+    return 0
+  let (opts, files) := args.partition (·.startsWith "-")
+  if let some o := opts.find? (fun o => o != "-e" && o != "--use-exponents") then
+    IO.eprintln s!"paccheck: unknown option '{o}'\n\n{usage}"
+    return 1
+  let exponents := !opts.isEmpty
+  match files with
+  | [inp, prf] => run exponents inp prf none
+  | [inp, prf, tgt] => run exponents inp prf (some tgt)
   | _ => IO.eprintln usage; return 1

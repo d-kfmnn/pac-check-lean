@@ -1,12 +1,16 @@
 /-
-Sparse polynomials with integer coefficients in Boolean variables, and the
-arithmetic the checker runs on them.
+Sparse polynomials with integer coefficients, and the arithmetic the checker
+runs on them.
 
 A variable is a `Nat`, a monomial a list of variables, and a polynomial a list
-of (coefficient, monomial) terms.  Variables are Boolean, so a monomial is a
-*set* of variables rather than a multiset: `sortMono` dedupes on insert, which
-is `x^2 = x` built into the representation instead of applied as a rewrite.
-`Sound.lean` shows that this is the only Boolean fact the checker uses.
+of (coefficient, monomial) terms.  The variables are either Boolean, as in PAC
+(`boolean = true`), or ordinary indeterminates, as with pacheck 1's `-e`
+(`boolean = false`).  Boolean variables satisfy `x^2 = x`, so a monomial is a
+*set* of variables: `sortMono` dedupes on insert, which is `x^2 = x` built into
+the representation instead of applied as a rewrite.  Otherwise a monomial is a
+*multiset*, a sorted list with repetitions: `x^3*y` is `[x, x, x, y]`.  The flag
+matters to `insertSorted` and `monMergeFuel` only, and `Sound.lean` shows that
+deduplication is the only Boolean fact the checker uses.
 
 Everything here is structurally recursive (fuel where the recursion is not on a
 constructor), for two reasons: the soundness proof inducts on the definitions
@@ -16,17 +20,19 @@ as compiled code, a `@[csimp]` lemma swaps in the library's implementation.
 -/
 namespace PacCheck
 
-abbrev Mono := List Nat            -- sorted, deduped
+abbrev Mono := List Nat            -- sorted; deduped if the variables are Boolean
 abbrev Poly := List (Int × Mono)
 
 /-! ### Monomial and polynomial arithmetic -/
 
-def insertSorted (x : Nat) : List Nat → List Nat
+/-- Inserts `x` into a sorted monomial.  A Boolean variable that is there
+    already is not inserted again: `x * x = x`. -/
+def insertSorted (boolean : Bool) (x : Nat) : List Nat → List Nat
   | [] => [x]
   | y :: ys =>
     if x < y then x :: y :: ys
-    else if x == y then y :: ys
-    else y :: insertSorted x ys
+    else if x == y then (if boolean then y :: ys else x :: y :: ys)
+    else y :: insertSorted boolean x ys
 
 /-- Strictly ascending.  Recursion on the tail, so that it is structural. -/
 def ascending : List Nat → Bool
@@ -44,29 +50,34 @@ def descending : List Nat → Bool
     | [] => true
     | y :: _ => y < x && descending xs
 
-/-- Sorted and deduplicated.  AMulet2 writes the variables of a monomial in
-    descending order, the worst case for the insertion sort, so a monomial that
-    is already strictly monotone is only checked, and reversed if needed. -/
-def sortMono (m : Mono) : Mono :=
+/-- Sorted, and deduplicated if the variables are Boolean.  AMulet2 writes the
+    variables of a monomial in descending order, the worst case for the
+    insertion sort, so a monomial that is already strictly monotone is only
+    checked, and reversed if needed.  It has no repeated variables, so this is
+    right for both kinds of variables. -/
+def sortMono (boolean : Bool) (m : Mono) : Mono :=
   if ascending m then m
   else if descending m then m.reverse
-  else m.foldr insertSorted []
+  else m.foldr (insertSorted boolean) []
 
-/-- Merges two sorted monomials in one pass; a variable occurring in both is
-    kept once, which is `x^2 = x`.  The fuel makes it structural, as for
-    `mergeAddFuel`; `a.length + b.length` is enough. -/
-def monMergeFuel : Nat → Mono → Mono → Mono
+/-- Merges two sorted monomials in one pass.  A Boolean variable occurring in
+    both is kept once, which is `x^2 = x`; any other is kept from both.  The
+    fuel makes it structural, as for `mergeAddFuel`; `a.length + b.length` is
+    enough. -/
+def monMergeFuel (boolean : Bool) : Nat → Mono → Mono → Mono
   | 0, as, bs => as ++ bs
   | _+1, [], bs => bs
   | _+1, as, [] => as
   | f+1, x :: xs, y :: ys =>
-    if x < y then x :: monMergeFuel f xs (y :: ys)
-    else if y < x then y :: monMergeFuel f (x :: xs) ys
-    else x :: monMergeFuel f xs ys
+    if x < y then x :: monMergeFuel boolean f xs (y :: ys)
+    else if y < x then y :: monMergeFuel boolean f (x :: xs) ys
+    else if boolean then x :: monMergeFuel boolean f xs ys
+    else x :: monMergeFuel boolean f xs (y :: ys)
 
 /-- The product of two monomials.  Sorted if both are; any other input still
     gives the right value, and `normalize` sorts its monomials anyway. -/
-def monMul (a b : Mono) : Mono := monMergeFuel (a.length + b.length) a b
+def monMul (boolean : Bool) (a b : Mono) : Mono :=
+  monMergeFuel boolean (a.length + b.length) a b
 
 def monLt : Mono → Mono → Bool
   | [], [] => false
@@ -163,8 +174,8 @@ theorem msortFuel_eq_mergeSort {α : Type} (le : α → α → Bool) :
   funext α le l
   exact msortFuel_eq_mergeSort le l.length l (Nat.le_refl _)
 
-def normalize (p : Poly) : Poly :=
-  combineAdjacent (msort (fun a b => !monLt b.2 a.2) (p.map (fun t => (t.1, sortMono t.2))))
+def normalize (boolean : Bool) (p : Poly) : Poly :=
+  combineAdjacent (msort (fun a b => !monLt b.2 a.2) (p.map (fun t => (t.1, sortMono boolean t.2))))
 
 /-- Both operands are already normalised, so a linear merge is correct and is
     cheaper than renormalising -- this is the checker's hot loop.
@@ -192,21 +203,21 @@ def mergeAddFuel : Nat → Poly → Poly → Poly → Poly
 def mergeAdd (a b : Poly) : Poly := mergeAddFuel (a.length + b.length) a b []
 
 /-- Sorts the monomials of a polynomial, not its terms. -/
-def sortTerms (p : Poly) : Poly := p.map (fun t => (t.1, sortMono t.2))
+def sortTerms (boolean : Bool) (p : Poly) : Poly := p.map (fun t => (t.1, sortMono boolean t.2))
 
 /-- The monomials of both factors are sorted once, so that each of the
     `a.length * b.length` products is a linear merge. -/
-def polyMul (a b : Poly) : Poly :=
-  let b' := sortTerms b
-  normalize ((sortTerms a).foldr
-    (fun t acc => b'.map (fun u => (t.1 * u.1, monMul t.2 u.2)) ++ acc) [])
+def polyMul (boolean : Bool) (a b : Poly) : Poly :=
+  let b' := sortTerms boolean b
+  normalize boolean ((sortTerms boolean a).foldr
+    (fun t acc => b'.map (fun u => (t.1 * u.1, monMul boolean t.2 u.2)) ++ acc) [])
 
-def polyEq (a b : Poly) : Bool := normalize a == normalize b
+def polyEq (boolean : Bool) (a b : Poly) : Bool := normalize boolean a == normalize boolean b
 
 /-- The comparison of a step: the combination `v` that `evalCombo` computes is
     normalised already (`polyMul` normalises, `mergeAdd` preserves it), so only
     the stated conclusion is.  Sound for any `v`; normalising `v` again, as
     `polyEq` would, only costs a sort per step. -/
-def stepEq (v c : Poly) : Bool := v == normalize c
+def stepEq (boolean : Bool) (v c : Poly) : Bool := v == normalize boolean c
 
 end PacCheck

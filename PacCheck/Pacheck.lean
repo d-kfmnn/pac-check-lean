@@ -5,18 +5,29 @@ pacheck's text format: a PAC proof in three files.
   * proof: the rules, each one of
       `<index> % <index> [*(<poly>)] + ... , <poly>;`  a linear combination of
           established polynomials, with optional cofactors, and its conclusion
+      `<index> + <index>, <index>, <poly>;`  the sum of two polynomials, and
+          its conclusion (pacheck 1)
+      `<index> * <index>, <poly>, <poly>;`  a polynomial times a cofactor, and
+          its conclusion (pacheck 1)
       `<index> d;`  deletes the polynomial with that index
   * target: `<poly>;`
 
 A polynomial is a sum of monomials `[<coefficient>[*]] <variable>*<variable>...`
 joined by `+` and `-`; a variable is a letter followed by letters, digits and
-`_`.  This is the grammar of pacheck 2.0, and the checker accepts when pacheck
-does: every rule checks and some linear combination concludes the target
+`_`.  This is the grammar of pacheck 2.0, together with the two rules of
+pacheck 1, which are linear combinations of one or two summands.  The checker
+accepts when pacheck does: every rule checks and some rule concludes the target
 (`verdict`).  As in pacheck, an index must not be in use when a rule introduces
 it, and a rule may cite only polynomials that are established and not deleted.
 
-The one difference: extension rules (`<index> = <variable>, <poly>;`) are not
-supported, and are reported as an error.
+Variables are Boolean (`x * x = x`), unless the parser is told otherwise
+(`exponents`, pacheck 1's `-e`).  Then they are ordinary indeterminates, and a
+variable may carry an exponent, `x^3`, which is read as `x*x*x`.  A monomial is
+stored with one entry per factor, so `maxDegree` bounds the degree that
+exponents can give it.
+
+Extension rules (`<index> = <variable>, <poly>;`) are not supported, and are
+reported as an error.
 
 The parser is ordinary compiled code and is not verified: `checkPacheck_sound`
 (`PacheckSound.lean`) is about the polynomials it returns (`pacheckCert`), and
@@ -35,7 +46,7 @@ namespace PacCheck
 inductive Tok where
   | num (n : Nat)
   | var (name : String)
-  /-- One of `+ - * % , ; = ( )`. -/
+  /-- One of `+ - * % , ; = ( ) ^`. -/
   | sym (c : Char)
   /-- A character that cannot start a token. -/
   | bad (c : Char)
@@ -82,7 +93,7 @@ def step (l : Lexer) (c : Char) : Lexer :=
     | _ => l.flush.push (.bad c)
   else if c == '\n' then { l.flush with line := l.line + 1 }
   else if c == ' ' || c == '\t' || c == '\r' then l.flush
-  else if "+-*%,;=()".contains c then l.flush.push (.sym c)
+  else if "+-*%,;=()^".contains c then l.flush.push (.sym c)
   else l.flush.push (.bad c)
 
 end Lexer
@@ -100,6 +111,9 @@ structure ParseState where
   names : Array String := #[]
   /-- The indices established and not deleted. -/
   live  : Std.HashSet Nat := {}
+  /-- Whether variables are ordinary indeterminates, which may carry
+      exponents (pacheck 1's `-e`), rather than Boolean. -/
+  exponents : Bool := false
 
 namespace Parse
 
@@ -139,13 +153,35 @@ def index : P Nat := do
   | .num n => advance; pure n
   | _ => fail "expected an index"
 
+/-- The largest degree that exponents may give a monomial.  `x^e` is stored as
+    `e` copies of `x`, and the multiplication of monomials recurses once per
+    factor, so this keeps a large exponent from exhausting memory or the
+    stack. -/
+def maxDegree : Nat := 10000
+
+/-- The exponent of a variable, 1 if there is no `^`.  `acc` is the monomial
+    so far. -/
+def exponent (acc : Array Nat) : P Nat := do
+  unless (← peek) == .sym '^' do return 1
+  unless (← get).exponents do
+    fail "exponents are allowed only with -e, which makes variables not Boolean"
+  advance
+  match ← peek with
+  | .num e =>
+    if acc.size + e > maxDegree then
+      fail s!"exponents give the monomial a degree above {maxDegree}"
+    advance
+    pure e
+  | _ => fail "expected an exponent"
+
 partial def vars (acc : Array Nat) : P (Array Nat) := do
   match ← peek with
   | .var x =>
     advance
     let i ← intern x
+    let e ← exponent acc
     skipStar
-    vars (acc.push i)
+    vars (acc ++ Array.replicate e i)
   | _ => pure acc
 
 /-- A monomial, its sign already read. -/
@@ -220,8 +256,35 @@ partial def rules (acc : Array Step) : P (List Step) := do
     expect ';'
     establish i
     rules (acc.push { idx := i, summands := ss, concl := c })
+  | .sym '+' =>
+    -- pacheck 1's addition: `<index> + <index>, <index>, <conclusion>;`
+    if (← get).live.contains i then fail s!"index {i} already exists"
+    advance
+    let a ← index
+    cite a
+    expect ','
+    let b ← index
+    cite b
+    expect ','
+    let c ← poly
+    expect ';'
+    establish i
+    rules (acc.push { idx := i, summands := [(a, [(1, [])]), (b, [(1, [])])], concl := c })
+  | .sym '*' =>
+    -- pacheck 1's multiplication: `<index> * <index>, <cofactor>, <conclusion>;`
+    if (← get).live.contains i then fail s!"index {i} already exists"
+    advance
+    let a ← index
+    cite a
+    expect ','
+    let q ← poly
+    expect ','
+    let c ← poly
+    expect ';'
+    establish i
+    rules (acc.push { idx := i, summands := [(a, q)], concl := c })
   | .sym '=' => fail "extension rules are not supported"
-  | _ => fail "expected 'd', '%' or '='"
+  | _ => fail "expected 'd', '%', '+', '*' or '='"
 
 def target : P Poly := do
   let p ← poly
@@ -247,36 +310,47 @@ structure PacProof where
   names : Array String
 
 /-- Parses the three files; `names` are the files' names for error messages.
-    Without a target, the target is the zero polynomial. -/
+    Without a target, the target is the zero polynomial.  With `exponents`, the
+    variables are ordinary indeterminates and may carry exponents; otherwise
+    they are Boolean. -/
 def parsePacheckWith (names : String × String × String)
-    (input proof : String) (target : Option String) : Except String PacProof := do
-  let (axs, st) ← Parse.file names.1 input (Parse.axioms #[]) {}
+    (input proof : String) (target : Option String) (exponents : Bool := false) :
+    Except String PacProof := do
+  let (axs, st) ← Parse.file names.1 input (Parse.axioms #[]) { exponents }
   let (steps, st) ← Parse.file names.2.1 proof (Parse.rules #[]) st
   let (tgt, st) ← match target with
     | some t => Parse.file names.2.2 t Parse.target st
     | none => pure ([], st)
-  pure { cert := { axioms := axs, steps := steps, target := tgt }, names := st.names }
+  pure { cert := { axioms := axs, steps := steps, target := tgt, boolean := !exponents },
+         names := st.names }
 
-def parsePacheck (input proof : String) (target : Option String) :
+def parsePacheck (input proof : String) (target : Option String) (exponents : Bool := false) :
     Except String PacProof :=
-  parsePacheckWith ("input", "proof", "target") input proof target
+  parsePacheckWith ("input", "proof", "target") input proof target exponents
 
-/-- The parsed proof, or the empty one if a file does not parse. -/
-def pacheckCert (input proof target : String) : Cert :=
-  match parsePacheck input proof (some target) with
-  | .ok pf => pf.cert
-  | .error _ => { axioms := [], steps := [], target := [] }
+/-- The parsed proof, or the empty one if a file does not parse.  Its variables
+    are Boolean unless `exponents` is set, whether or not the files parse
+    (`pacheckCert_boolean`). -/
+def pacheckCert (input proof target : String) (exponents : Bool := false) : Cert :=
+  match parsePacheck input proof (some target) exponents with
+  | .ok pf => { pf.cert with boolean := !exponents }
+  | .error _ => { axioms := [], steps := [], target := [], boolean := !exponents }
+
+theorem pacheckCert_boolean (input proof target : String) (exponents : Bool) :
+    (pacheckCert input proof target exponents).boolean = !exponents := by
+  unfold pacheckCert
+  split <;> rfl
 
 /-- The names of the variables of `pacheckCert`: variable `v` is `names[v]`. -/
-def pacheckNames (input proof target : String) : Array String :=
-  match parsePacheck input proof (some target) with
+def pacheckNames (input proof target : String) (exponents : Bool := false) : Array String :=
+  match parsePacheck input proof (some target) exponents with
   | .ok pf => pf.names
   | .error _ => #[]
 
 /-- The files parse, every rule checks, and some rule concludes the target. -/
-def checkPacheck (input proof target : String) : Bool :=
-  match parsePacheck input proof (some target) with
-  | .ok pf => verdict pf.cert == .checked
+def checkPacheck (input proof target : String) (exponents : Bool := false) : Bool :=
+  match parsePacheck input proof (some target) exponents with
+  | .ok pf => verdict { pf.cert with boolean := !exponents } == .checked
   | .error _ => false
 
 end PacCheck

@@ -1,8 +1,9 @@
 /-
 Values of polynomials.  A valuation `σ : Nat → S` into a commutative ring gives
-each variable a value; the checker is sound for valuations whose values are
-idempotent (`Idem`).  `β`, the embedding of `Bool` into a ring, turns any
-assignment of truth values into one (`idem_beta`).
+each variable a value.  With Boolean variables, the checker is sound for
+valuations whose values are idempotent (`Idem`); `β`, the embedding of `Bool`
+into a ring, turns any assignment of truth values into one (`idem_beta`).
+With ordinary indeterminates, it is sound for every valuation (`Admissible`).
 -/
 import PacCheck.Poly
 import Mathlib.Algebra.BigOperators.Group.List.Basic
@@ -44,6 +45,16 @@ def Idem (σ : Nat → S) : Prop := ∀ v, σ v * σ v = σ v
 theorem idem_beta (f : Nat → Bool) : Idem (fun v => (β (f v) : S)) := by
   intro v
   cases h : f v <;> simp [h, β]
+
+/-- What the checker needs of a valuation: idempotent values if the variables
+    are Boolean (`boolean = true`), and nothing if they are ordinary
+    indeterminates. -/
+def Admissible (boolean : Bool) (σ : Nat → S) : Prop := boolean = true → Idem σ
+
+theorem admissible_of_idem {boolean : Bool} (h : Idem σ) : Admissible boolean σ := fun _ => h
+
+/-- Any valuation is admissible for ordinary indeterminates. -/
+theorem admissible_false (σ : Nat → S) : Admissible false σ := fun h => by cases h
 
 @[simp] theorem evalMono_nil : evalMono σ [] = 1 := rfl
 @[simp] theorem evalMono_cons (x m) : evalMono σ (x :: m) = σ x * evalMono σ m := rfl

@@ -18,3 +18,9 @@ import PacCheck
 
 /-- info: 'PacCheck.checkPacheck_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PacCheck.checkPacheck_sound
+
+/-- info: 'PacCheck.verdict_sound_ring' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PacCheck.verdict_sound_ring
+
+/-- info: 'PacCheck.checkPacheck_sound_ring' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PacCheck.checkPacheck_sound_ring
